@@ -97,6 +97,49 @@ const TakerDashboard = () => {
         }
     };
 
+    // Inline Edit State
+    const [inlineEdit, setInlineEdit] = useState({ orderId: null, itemId: null, field: null, value: '' });
+
+    const handleInlineEdit = (orderId, itemId, field, currentValue) => {
+        setInlineEdit({ orderId, itemId, field, value: currentValue });
+    };
+
+    const handleInlineSave = async () => {
+        const { orderId, itemId, field, value } = inlineEdit;
+        if (!orderId || !itemId) return;
+
+        const order = orders.find(o => o.id === orderId);
+        if (!order) return;
+
+        const updatedItems = order.Items.map(item => {
+            if (item.id === itemId) {
+                return { ...item, [field]: field === 'quantity' ? parseInt(value) : value };
+            }
+            return item;
+        });
+
+        // Optimistic update or wait for server? Let's wait for server to be safe but UI should feel responsive.
+        // We'll reset inline edit immediately to remove input, but show loading if needed?
+        // For now, just call update.
+
+        setInlineEdit({ orderId: null, itemId: null, field: null, value: '' });
+
+        try {
+            await updateOrderDetails(orderId, { items: updatedItems });
+        } catch (error) {
+            console.error('Failed to save inline edit', error);
+            alert('Failed to save changes. Please try again.');
+        }
+    };
+
+    const handleInlineKeyDown = (e) => {
+        if (e.key === 'Enter') {
+            handleInlineSave();
+        } else if (e.key === 'Escape') {
+            setInlineEdit({ orderId: null, itemId: null, field: null, value: '' });
+        }
+    };
+
     return (
         <div className="taker-dashboard" style={{ maxWidth: '1000px', margin: '0 auto' }}>
             <header style={{ marginBottom: '2rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
@@ -294,19 +337,58 @@ const TakerDashboard = () => {
                                                                     return baseStyle;
                                                                 };
 
+                                                                const isEditingName = inlineEdit.orderId === order.id && inlineEdit.itemId === item.id && inlineEdit.field === 'name';
+                                                                const isEditingQty = inlineEdit.orderId === order.id && inlineEdit.itemId === item.id && inlineEdit.field === 'quantity';
+
                                                                 return (
                                                                     <tr key={item.id} style={getRowStyle()}>
                                                                         <td style={{ padding: '0.5rem', color: 'var(--text-muted)' }}>{index + 1}</td>
                                                                         <td className="item-name" style={{
                                                                             padding: '0.5rem',
                                                                             textDecoration: item.status === 'unavailable' ? 'line-through' : 'none',
-                                                                            opacity: item.status === 'unavailable' ? 0.6 : 1
-                                                                        }}>{item.name}</td>
+                                                                            opacity: item.status === 'unavailable' ? 0.6 : 1,
+                                                                            cursor: 'pointer'
+                                                                        }}
+                                                                            onDoubleClick={() => handleInlineEdit(order.id, item.id, 'name', item.name)}
+                                                                        >
+                                                                            {isEditingName ? (
+                                                                                <input
+                                                                                    type="text"
+                                                                                    value={inlineEdit.value}
+                                                                                    onChange={(e) => setInlineEdit({ ...inlineEdit, value: e.target.value })}
+                                                                                    onBlur={handleInlineSave}
+                                                                                    onKeyDown={handleInlineKeyDown}
+                                                                                    autoFocus
+                                                                                    className="input-field"
+                                                                                    style={{ padding: '0.2rem', fontSize: '0.9rem' }}
+                                                                                />
+                                                                            ) : (
+                                                                                item.name
+                                                                            )}
+                                                                        </td>
                                                                         <td className="item-qty" style={{
                                                                             padding: '0.5rem',
                                                                             textAlign: 'right',
-                                                                            opacity: item.status === 'unavailable' ? 0.6 : 1
-                                                                        }}>{item.quantity}</td>
+                                                                            opacity: item.status === 'unavailable' ? 0.6 : 1,
+                                                                            cursor: 'pointer'
+                                                                        }}
+                                                                            onDoubleClick={() => handleInlineEdit(order.id, item.id, 'quantity', item.quantity)}
+                                                                        >
+                                                                            {isEditingQty ? (
+                                                                                <input
+                                                                                    type="number"
+                                                                                    value={inlineEdit.value}
+                                                                                    onChange={(e) => setInlineEdit({ ...inlineEdit, value: e.target.value })}
+                                                                                    onBlur={handleInlineSave}
+                                                                                    onKeyDown={handleInlineKeyDown}
+                                                                                    autoFocus
+                                                                                    className="input-field"
+                                                                                    style={{ padding: '0.2rem', fontSize: '0.9rem', width: '60px', textAlign: 'right' }}
+                                                                                />
+                                                                            ) : (
+                                                                                item.quantity
+                                                                            )}
+                                                                        </td>
                                                                         <td style={{ padding: '0.5rem', textAlign: 'center' }}>
                                                                             <div className="status-actions" style={{ display: 'flex', gap: '0.5rem', justifyContent: 'center' }}>
                                                                                 <button
