@@ -206,8 +206,8 @@ const AccounterDashboard = () => {
                                                                 <span style={{ color: 'var(--text-muted)' }}>-</span>
                                                             )}
                                                         </td>
-                                                        <td style={{ padding: '0.5rem', textAlign: 'right' }}>{item.quantity}</td>
-                                                        <td style={{ padding: '0.5rem', textAlign: 'right' }}>{item.price ? `${item.price} ₪` : '-'}</td>
+                                                        <td style={{ padding: '0.5rem', textAlign: 'right', fontSize: '1.1rem', fontWeight: 700, color: '#fff' }}>{item.quantity}</td>
+                                                        <td style={{ padding: '0.5rem', textAlign: 'right', fontSize: '1.1rem', fontWeight: 700, color: '#fff' }}>{item.price ? `${item.price} ₪` : '-'}</td>
                                                     </tr>
                                                 );
                                             })}

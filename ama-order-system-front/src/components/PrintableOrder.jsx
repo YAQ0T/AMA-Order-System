@@ -3,6 +3,14 @@ import React from 'react';
 const PrintableOrder = ({ orders, onClose }) => {
     if (!orders || orders.length === 0) return null;
 
+    const printStyles = `
+        @media print {
+            body * { visibility: hidden; }
+            #printable-orders, #printable-orders * { visibility: visible; }
+            #printable-orders { position: absolute; left: 0; top: 0; width: 100%; display: block; }
+        }
+    `;
+
     const formatDate = (dateString) => {
         return new Date(dateString).toLocaleDateString('en-GB', {
             year: 'numeric',
@@ -33,7 +41,8 @@ const PrintableOrder = ({ orders, onClose }) => {
     };
 
     return (
-        <div id="printable-orders" style={{ display: 'none' }}>
+        <div id="printable-orders" style={{ display: orders.length > 0 ? 'block' : 'none' }}>
+            <style>{printStyles}</style>
             {orders.map((order, orderIndex) => (
                 <div key={order.id} className="printable-order-page" style={{ pageBreakAfter: orderIndex < orders.length - 1 ? 'always' : 'auto' }}>
                     <div style={{
@@ -59,38 +68,23 @@ const PrintableOrder = ({ orders, onClose }) => {
 
                         {/* Order Info */}
                         <div style={{
-                            display: 'grid',
-                            gridTemplateColumns: '1fr 1fr',
-                            gap: '15px',
-                            marginBottom: '25px',
-                            padding: '15px',
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            gap: '8px 16px',
+                            marginBottom: '14px',
+                            padding: '10px 12px',
                             backgroundColor: '#f5f5f5',
-                            borderRadius: '8px'
+                            borderRadius: '8px',
+                            alignItems: 'center'
                         }}>
-                            <div>
-                                <strong style={{ fontSize: '14px', color: '#666' }}>رقم الطلب - Order #:</strong>
-                                <div style={{ fontSize: '18px', marginTop: '5px' }}>{order.id}</div>
-                            </div>
-                            <div>
-                                <strong style={{ fontSize: '14px', color: '#666' }}>التاريخ - Date:</strong>
-                                <div style={{ fontSize: '16px', marginTop: '5px' }}>{formatDate(order.createdAt)}</div>
-                            </div>
-                            <div>
-                                <strong style={{ fontSize: '14px', color: '#666' }}>اسم الزبون - Customer:</strong>
-                                <div style={{ fontSize: '18px', marginTop: '5px', fontWeight: 'bold' }}>{order.title || 'N/A'}</div>
-                            </div>
-                            <div>
-                                <strong style={{ fontSize: '14px', color: '#666' }}>المدينة - City:</strong>
-                                <div style={{ fontSize: '16px', marginTop: '5px' }}>{order.city || 'N/A'}</div>
-                            </div>
-                            <div style={{ gridColumn: '1 / -1' }}>
-                                <strong style={{ fontSize: '14px', color: '#666' }}>الحالة - Status:</strong>
-                                <div style={{ fontSize: '16px', marginTop: '5px' }}>{getStatusLabel(order.status)}</div>
-                            </div>
+                            <div><strong style={{ fontSize: '13px', color: '#666' }}>Order #:</strong> <span style={{ fontSize: '15px' }}>{order.id}</span></div>
+                            <div><strong style={{ fontSize: '13px', color: '#666' }}>Date:</strong> <span style={{ fontSize: '14px' }}>{formatDate(order.createdAt)}</span></div>
+                            <div><strong style={{ fontSize: '13px', color: '#666' }}>City:</strong> <span style={{ fontSize: '14px' }}>{order.city || 'N/A'}</span></div>
+                            <div><strong style={{ fontSize: '13px', color: '#666' }}>Status:</strong> <span style={{ fontSize: '14px' }}>{getStatusLabel(order.status)}</span></div>
+                            <div style={{ flexBasis: '100%' }}><strong style={{ fontSize: '13px', color: '#666' }}>Customer:</strong> <span style={{ fontSize: '15px', fontWeight: 'bold' }}>{order.title || 'N/A'}</span></div>
                             {order.description && (
-                                <div style={{ gridColumn: '1 / -1' }}>
-                                    <strong style={{ fontSize: '14px', color: '#666' }}>ملاحظات - Notes:</strong>
-                                    <div style={{ fontSize: '14px', marginTop: '5px' }}>{order.description}</div>
+                                <div style={{ flexBasis: '100%' }}>
+                                    <strong style={{ fontSize: '13px', color: '#666' }}>Notes:</strong> <span style={{ fontSize: '13px', lineHeight: 1.4 }}>{order.description}</span>
                                 </div>
                             )}
                         </div>
@@ -103,10 +97,13 @@ const PrintableOrder = ({ orders, onClose }) => {
                             <table style={{
                                 width: '100%',
                                 borderCollapse: 'collapse',
-                                fontSize: '14px'
+                                fontSize: '14px',
+                                background: '#fff',
+                                color: '#000',
+                                border: '1px solid #ddd'
                             }}>
                                 <thead>
-                                    <tr style={{ backgroundColor: '#333', color: 'white' }}>
+                                    <tr style={{ backgroundColor: '#fff', color: '#000', borderBottom: '2px solid #333' }}>
                                         <th style={{ padding: '12px', textAlign: 'left', border: '1px solid #ddd' }}>#</th>
                                         <th style={{ padding: '12px', textAlign: 'left', border: '1px solid #ddd' }}>اسم المنتج - Product Name</th>
                                         <th style={{ padding: '12px', textAlign: 'center', border: '1px solid #ddd' }}>الكمية - Qty</th>
@@ -120,7 +117,7 @@ const PrintableOrder = ({ orders, onClose }) => {
                                         const quantity = parseInt(item.quantity) || 0;
                                         const total = price * quantity;
                                         return (
-                                            <tr key={index} style={{ backgroundColor: index % 2 === 0 ? '#f9f9f9' : 'white' }}>
+                                            <tr key={index} style={{ backgroundColor: '#fff' }}>
                                                 <td style={{ padding: '10px', border: '1px solid #ddd' }}>{index + 1}</td>
                                                 <td style={{ padding: '10px', border: '1px solid #ddd' }}>{item.name}</td>
                                                 <td style={{ padding: '10px', border: '1px solid #ddd', textAlign: 'center' }}>{quantity}</td>
@@ -136,7 +133,7 @@ const PrintableOrder = ({ orders, onClose }) => {
                                 </tbody>
                                 {order.Items && order.Items.some(item => parseFloat(item.price) > 0) && (
                                     <tfoot>
-                                        <tr style={{ backgroundColor: '#333', color: 'white', fontWeight: 'bold' }}>
+                                        <tr style={{ backgroundColor: '#fff', color: '#000', fontWeight: 'bold' }}>
                                             <td colSpan="4" style={{ padding: '12px', border: '1px solid #ddd', textAlign: 'right' }}>
                                                 المجموع الكلي - Grand Total:
                                             </td>

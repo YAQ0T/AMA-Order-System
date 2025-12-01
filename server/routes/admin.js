@@ -371,6 +371,79 @@ router.get('/logs', async (req, res) => {
     }
 });
 
+// Unified audit log (activity + order changes + errors)
+router.get('/logs/all', async (req, res) => {
+    try {
+        const limit = Math.min(parseInt(req.query.limit, 10) || 200, 500);
+
+        const [activity, orderChanges] = await Promise.all([
+            ActivityLog.findAll({
+                include: [{ model: User, as: 'User', attributes: ['id', 'username', 'role'] }],
+                order: [['createdAt', 'DESC']],
+                limit
+            }),
+            OrderLog.findAll({
+                include: [
+                    { model: User, as: 'Editor', attributes: ['id', 'username'] },
+                    { model: Order, attributes: ['id', 'title', 'status', 'city'] }
+                ],
+                order: [['createdAt', 'DESC']],
+                limit
+            })
+        ]);
+
+        const formatActivityDescription = (log) => {
+            if (log.action === 'order_created') {
+                const itemCount = log.details?.items?.length ?? log.details?.itemCount;
+                const takers = (log.details?.assignedTakerNames || []).join(', ');
+                const takerText = takers ? `, to: ${takers}` : '';
+                return `Order created${log.targetId ? ` #${log.targetId}` : ''} (${itemCount || 0} items${log.details?.status ? `, status: ${log.details.status}` : ''}${takerText})`;
+            }
+            if (log.action === 'order_updated') {
+                const changes = Array.isArray(log.details?.changes) ? log.details.changes.join(', ') : 'fields';
+                return `Order updated${log.targetId ? ` #${log.targetId}` : ''}: ${changes}`;
+            }
+            if (log.action === 'order_error') {
+                return `Order error${log.targetId ? ` #${log.targetId}` : ''}: ${log.details?.message || 'Unknown error'}`;
+            }
+            return log.details?.message || log.action.replace(/_/g, ' ');
+        };
+
+        const combined = [
+            ...activity.map(log => ({
+                type: 'activity',
+                createdAt: log.createdAt,
+                user: log.User,
+                action: log.action,
+                targetType: log.targetType,
+                targetId: log.targetId,
+                details: log.details,
+                description: formatActivityDescription(log)
+            })),
+            ...orderChanges.map(log => ({
+                type: 'order_change',
+                createdAt: log.createdAt,
+                user: log.Editor,
+                action: 'order_change',
+                targetType: 'order',
+                targetId: log.orderId,
+                details: {
+                    new: log.newDescription,
+                    old: log.previousDescription,
+                    order: log.Order
+                },
+                description: `${log.Order ? `#${log.Order.id} ${log.Order.title || 'Order'}` : `Order ${log.orderId}`}: ${log.newDescription}`
+            }))
+        ]
+            .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+            .slice(0, limit);
+
+        res.json(combined);
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+
 // ============ DASHBOARD STATISTICS ============
 
 // Get dashboard stats

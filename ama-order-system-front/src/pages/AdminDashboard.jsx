@@ -12,6 +12,7 @@ const AdminDashboard = () => {
     const [pendingUsers, setPendingUsers] = useState([]);
     const [orders, setOrders] = useState([]);
     const [logs, setLogs] = useState([]);
+    const [auditLogs, setAuditLogs] = useState([]);
     const [loading, setLoading] = useState(false);
     const [expandedOrderId, setExpandedOrderId] = useState(null);
     const [takers, setTakers] = useState([]);
@@ -222,6 +223,22 @@ const AdminDashboard = () => {
             }
         } catch (err) {
             console.error('Failed to fetch logs', err);
+        }
+        setLoading(false);
+    };
+
+    const fetchAuditLogs = async () => {
+        setLoading(true);
+        try {
+            const res = await fetch(`${API_BASE_URL}/api/admin/logs/all?limit=300`, {
+                headers: { 'Authorization': `Bearer ${token}` }
+            });
+            if (res.ok) {
+                const data = await res.json();
+                setAuditLogs(data);
+            }
+        } catch (err) {
+            console.error('Failed to fetch audit logs', err);
         }
         setLoading(false);
     };
@@ -540,6 +557,7 @@ const AdminDashboard = () => {
             fetchTakers();
         }
         else if (activeTab === 'logs') fetchLogs();
+        else if (activeTab === 'audit') fetchAuditLogs();
     }, [activeTab]);
 
     const getRoleBadgeColor = (role) => {
@@ -602,6 +620,7 @@ const AdminDashboard = () => {
                     <option value="pending">pending</option>
                     <option value="in-progress">in-progress</option>
                     <option value="completed">completed</option>
+                    <option value="archived">archived</option>
                 </select>
             </div>
             <div>
@@ -660,9 +679,6 @@ const AdminDashboard = () => {
                 <button className="btn-secondary" onClick={() => setEditingOrderId(null)}>Cancel</button>
                 <button className="btn-primary" onClick={() => saveEdit(order.id)}>Save Changes</button>
             </div>
-
-            {/* Printable Orders */}
-            <PrintableOrder orders={ordersToPrint} />
         </div>
     );
 
@@ -740,7 +756,7 @@ const AdminDashboard = () => {
                 marginBottom: '2rem',
                 flexWrap: 'wrap'
             }}>
-                {['overview', 'approvals', 'users', 'orders', 'logs'].map(tab => (
+                {['overview', 'approvals', 'users', 'orders', 'logs', 'audit'].map(tab => (
                     <button
                         key={tab}
                         onClick={() => setActiveTab(tab)}
@@ -1277,6 +1293,71 @@ const AdminDashboard = () => {
                 )
             }
 
+            {/* Audit Tab */}
+            {activeTab === 'audit' && (
+                <div className="glass-panel" style={{ padding: '1.5rem' }}>
+                    <h2 style={{ marginBottom: '1rem' }}>Full Audit Trail</h2>
+                    {loading ? (
+                        <p>Loading...</p>
+                    ) : auditLogs.length === 0 ? (
+                        <p style={{ color: 'var(--text-muted)' }}>No audit entries yet.</p>
+                    ) : (
+                        <div style={{ overflowX: 'auto' }}>
+                            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.9rem' }}>
+                                <thead>
+                                    <tr style={{ borderBottom: '1px solid var(--glass-border)' }}>
+                                        <th style={{ padding: '0.75rem', textAlign: 'left' }}>Time</th>
+                                        <th style={{ padding: '0.75rem', textAlign: 'left' }}>Type</th>
+                                        <th style={{ padding: '0.75rem', textAlign: 'left' }}>User</th>
+                                        <th style={{ padding: '0.75rem', textAlign: 'left' }}>Target</th>
+                                        <th style={{ padding: '0.75rem', textAlign: 'left' }}>Details</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {auditLogs.map((log, idx) => (
+                                        <tr key={idx} style={{ borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
+                                            <td style={{ padding: '0.75rem', whiteSpace: 'nowrap' }}>{new Date(log.createdAt).toLocaleString()}</td>
+                                            <td style={{ padding: '0.75rem', textTransform: 'capitalize' }}>{log.type === 'order_change' ? 'Order Change' : log.action?.replace(/_/g, ' ') || log.type}</td>
+                                            <td style={{ padding: '0.75rem' }}>{log.user?.username || 'System'}</td>
+                                            <td style={{ padding: '0.75rem' }}>
+                                                {log.targetType === 'order' || log.type === 'order_change'
+                                                    ? `Order #${log.targetId || log.details?.order?.id || ''}`
+                                                    : (log.targetType || '-')}
+                                            </td>
+                                            <td style={{ padding: '0.75rem', maxWidth: '500px' }}>
+                                                <div style={{ color: 'var(--text-main)' }}>{log.description}</div>
+                                                {log.details?.old && (
+                                                    <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>Old: {log.details.old}</div>
+                                                )}
+                                                {log.details?.new && (
+                                                    <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>New: {log.details.new}</div>
+                                                )}
+                                                {log.details?.message && (
+                                                    <div style={{ color: 'var(--accent)', fontSize: '0.85rem' }}>Error: {log.details.message}</div>
+                                                )}
+                                                {Array.isArray(log.details?.assignedTakerNames) && log.details.assignedTakerNames.length > 0 && (
+                                                    <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>
+                                                        Assigned to: {log.details.assignedTakerNames.join(', ')}
+                                                    </div>
+                                                )}
+                                                {Array.isArray(log.details?.items) && log.details.items.length > 0 && (
+                                                    <div style={{ marginTop: '0.4rem', color: 'var(--text-muted)', fontSize: '0.85rem' }}>
+                                                        Items: {log.details.items.map(i => `${i.name} (x${i.quantity}${i.price ? `, ${i.price}` : ''})`).join(', ')}
+                                                    </div>
+                                                )}
+                                                {Array.isArray(log.details?.changes) && log.details.changes.length > 0 && (
+                                                    <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>Changes: {log.details.changes.join(', ')}</div>
+                                                )}
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                </div>
+            )}
+
             {/* Order View Modal */}
             {viewOrder && (
                 <div style={{
@@ -1398,6 +1479,9 @@ const AdminDashboard = () => {
                     </div>
                 </div>
             )}
+
+            {/* Printable Orders */}
+            <PrintableOrder orders={ordersToPrint} />
         </div >
     );
 };

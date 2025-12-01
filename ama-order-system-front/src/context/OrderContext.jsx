@@ -89,12 +89,18 @@ export const OrderProvider = ({ children }) => {
       });
 
       if (response.ok) {
-        fetchOrders(); // Refresh list
+        await fetchOrders(); // Refresh list
         return true;
       }
+
+      const data = await response.json().catch(() => ({}));
+      const message = data.error || 'Failed to create order';
+      alert(message);
+      return false;
     } catch (error) {
       console.error('Failed to create order', error);
     }
+    return false;
   };
 
   const getOrdersForUser = (userId) => {
@@ -124,6 +130,7 @@ export const OrderProvider = ({ children }) => {
     } catch (error) {
       console.error('Failed to update status', error);
     }
+    return false;
   };
 
   const updateOrderDetails = async (orderId, details) => {
@@ -144,9 +151,15 @@ export const OrderProvider = ({ children }) => {
         ));
         return true;
       }
+
+      const data = await response.json().catch(() => ({}));
+      const message = data.error || 'Failed to update order';
+      alert(message);
+      return false;
     } catch (error) {
       console.error('Failed to update details', error);
     }
+    return false;
   };
 
   const deleteOrder = async (orderId) => {

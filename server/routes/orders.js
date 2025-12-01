@@ -3,6 +3,7 @@ const { Order, User, OrderItem, OrderLog, Notification, sequelize } = require('.
 const { authenticateToken } = require('../middleware/auth');
 const { sendPushNotification } = require('../utils/push');
 const { sendOrderCreatedEmail, sendOrderUpdatedEmail, sendOrderUpdatedByTakerEmail, sendBulkOrdersEmail, sendCompletedOrderToAccounterEmail } = require('../utils/email');
+const { logActivity } = require('../utils/activityLogger');
 const { Op } = require('sequelize');
 
 const router = express.Router();
@@ -13,6 +14,54 @@ const getItemAttributesForRole = (role) => {
         return [...baseAttributes, 'price'];
     }
     return baseAttributes;
+};
+
+const sanitizeItems = (items, { allowEmpty = false } = {}) => {
+    if (!Array.isArray(items)) return null;
+
+    const cleaned = [];
+    const seenNames = new Set();
+
+    for (const [index, rawItem] of items.entries()) {
+        const name = (rawItem.name || '').trim();
+        const quantityNum = Number(rawItem.quantity);
+        const priceNumRaw = rawItem.price === '' || rawItem.price === undefined || rawItem.price === null
+            ? null
+            : Number(rawItem.price);
+        const priceNum = Number.isFinite(priceNumRaw) ? priceNumRaw : null;
+
+        // Skip completely empty rows the UI might send
+        if (!name && (rawItem.quantity === undefined || rawItem.quantity === null || rawItem.quantity === '')) {
+            continue;
+        }
+
+        if (!name) {
+            throw new Error(`Item ${index + 1} is missing a name`);
+        }
+
+        if (!Number.isFinite(quantityNum) || quantityNum <= 0) {
+            throw new Error(`Invalid quantity for "${name}"`);
+        }
+
+        const normalizedName = name.toLowerCase();
+        if (seenNames.has(normalizedName)) {
+            throw new Error(`Duplicate item "${name}"`);
+        }
+        seenNames.add(normalizedName);
+
+        cleaned.push({
+            name,
+            quantity: Math.round(quantityNum),
+            price: priceNum,
+            status: rawItem.status ?? null
+        });
+    }
+
+    if (!allowEmpty && cleaned.length === 0) {
+        throw new Error('Order must have at least one item');
+    }
+
+    return cleaned;
 };
 
 const buildOrderIncludes = (role, options = {}) => {
@@ -45,6 +94,7 @@ const buildOrderIncludes = (role, options = {}) => {
 
 // Create Order (Maker only)
 router.post('/', authenticateToken, async (req, res) => {
+    let transaction;
     try {
         if (!['maker', 'admin'].includes(req.user.role)) {
             return res.status(403).json({ error: 'Only makers or admins can create orders' });
@@ -53,9 +103,11 @@ router.post('/', authenticateToken, async (req, res) => {
         const { title, description, assignedTakerIds, items, city, status, accounterId } = req.body;
         console.log('Creating order:', { title, assignedTakerIds, makerId: req.user.id, city, status });
 
+        const sanitizedItems = sanitizeItems(items || []);
+
         let defaultDesc = 'New Order';
-        if (items && items.length > 0) {
-            defaultDesc = 'Order with ' + items.length + ' items';
+        if (sanitizedItems && sanitizedItems.length > 0) {
+            defaultDesc = 'Order with ' + sanitizedItems.length + ' items';
         }
 
         const orderStatus = status === 'archived' ? 'archived' : 'pending';
@@ -67,6 +119,8 @@ router.post('/', authenticateToken, async (req, res) => {
             }
         }
 
+        transaction = await sequelize.transaction();
+
         const order = await Order.create({
             title,
             description: description || defaultDesc,
@@ -74,13 +128,33 @@ router.post('/', authenticateToken, async (req, res) => {
             status: orderStatus,
             city,
             accounterId
+        }, { transaction });
+
+        // Only assign takers if NOT archived
+        if (orderStatus !== 'archived' && assignedTakerIds && assignedTakerIds.length > 0) {
+            await order.setAssignedTakers(assignedTakerIds, { transaction });
+        }
+
+        if (sanitizedItems && sanitizedItems.length > 0) {
+            const orderItems = sanitizedItems.map(item => ({
+                ...item,
+                orderId: order.id
+            }));
+            await OrderItem.bulkCreate(orderItems, { transaction });
+        }
+
+        await transaction.commit();
+
+        // Fetch complete order with associations for response
+        const completeOrder = await Order.findByPk(order.id, {
+            include: buildOrderIncludes(req.user.role, {
+                includeEmails: true,
+                makerAttrs: ['id', 'username']
+            })
         });
 
-        // Only assign takers and notify if NOT archived
+        // Notify takers after successful commit
         if (orderStatus !== 'archived' && assignedTakerIds && assignedTakerIds.length > 0) {
-            await order.setAssignedTakers(assignedTakerIds);
-
-            // Notify Takers
             const notifications = assignedTakerIds.map(id => ({
                 userId: id,
                 message: 'New Order Assigned: ' + (order.title || 'Untitled Order'),
@@ -99,23 +173,6 @@ router.post('/', authenticateToken, async (req, res) => {
             });
         }
 
-        if (items && items.length > 0) {
-            const orderItems = items.map(item => ({
-                ...item,
-                orderId: order.id,
-                price: item.price === '' || item.price === undefined ? null : item.price
-            }));
-            await OrderItem.bulkCreate(orderItems);
-        }
-
-        // Fetch complete order with associations for response
-        const completeOrder = await Order.findByPk(order.id, {
-            include: buildOrderIncludes(req.user.role, {
-                includeEmails: true,
-                makerAttrs: ['id', 'username']
-            })
-        });
-
         // Send email notifications to assigned takers
         if (completeOrder.AssignedTakers && completeOrder.AssignedTakers.length > 0) {
             const maker = await User.findByPk(req.user.id, { attributes: ['id', 'username', 'email'] });
@@ -124,10 +181,37 @@ router.post('/', authenticateToken, async (req, res) => {
             });
         }
 
+        await logActivity(req.user.id, 'order_created', 'order', order.id, {
+            status: orderStatus,
+            city,
+            itemCount: sanitizedItems?.length || 0,
+            assignedTakers: assignedTakerIds || [],
+            assignedTakerNames: assignedTakerIds && assignedTakerIds.length > 0 ? await Promise.all(assignedTakerIds.map(async id => {
+                const u = await User.findByPk(id, { attributes: ['username'] });
+                return u ? u.username : id;
+            })) : [],
+            items: sanitizedItems
+        }, req.ip);
+
         res.status(201).json(completeOrder);
     } catch (error) {
+        if (transaction) {
+            try {
+                await transaction.rollback();
+            } catch (rollbackErr) {
+                console.error('Rollback failed after create error:', rollbackErr);
+            }
+        }
         console.error('Error creating order:', error);
-        res.status(500).json({ error: error.message });
+        await logActivity(req.user?.id, 'order_error', 'order', null, { message: error.message, phase: 'create' }, req.ip);
+        const isValidationError = [
+            'Order must have',
+            'Invalid quantity',
+            'Duplicate item',
+            'missing a name'
+        ].some(marker => (error.message || '').includes(marker));
+
+        res.status(isValidationError ? 400 : 500).json({ error: error.message });
     }
 });
 
@@ -141,14 +225,20 @@ router.get('/', authenticateToken, async (req, res) => {
 
         const where = {};
 
-        if (req.query.status) {
-            if (req.query.status === 'active') {
+        const requestedStatus = req.query.status;
+        if (requestedStatus && requestedStatus !== 'all') {
+            if (requestedStatus === 'active') {
                 where.status = {
                     [Op.notIn]: ['archived', 'completed', 'entered_erp']
                 };
             } else {
-                where.status = req.query.status;
+                where.status = requestedStatus;
             }
+        } else if (!requestedStatus) {
+            // Default to active set when no explicit status is provided
+            where.status = {
+                [Op.notIn]: ['archived', 'completed', 'entered_erp']
+            };
         }
 
         if (req.query.city) {
@@ -281,6 +371,7 @@ router.get('/', authenticateToken, async (req, res) => {
 
 // Update Order Status, Title, Description, Items, Assigned Takers
 router.put('/:id', authenticateToken, async (req, res) => {
+    let transaction;
     try {
         console.log(`PUT /api/orders/${req.params.id} hit by user: ${req.user.username} (${req.user.role})`);
         console.log('Request body:', req.body);
@@ -290,6 +381,11 @@ router.put('/:id', authenticateToken, async (req, res) => {
         if (skipEmail) {
             console.log('⏭️ Skipping individual email (bulk send mode)');
         }
+
+        const sanitizedItems = Array.isArray(items) ? sanitizeItems(items) : null;
+        let takersToNotifyOnResend = [];
+        let accounterToNotify = null;
+        const changeSummary = [];
 
         const order = await Order.findByPk(req.params.id, {
             include: buildOrderIncludes(req.user.role, {
@@ -316,21 +412,33 @@ router.put('/:id', authenticateToken, async (req, res) => {
                 return res.status(400).json({ error: 'Order must be completed before entering ERP' });
             }
 
+            transaction = await sequelize.transaction();
+
+            const previousStatus = order.status;
+
             if (order.status !== 'entered_erp') {
                 await OrderLog.create({
                     orderId: order.id,
                     previousDescription: order.status,
                     newDescription: `Status: ${order.status} -> entered_erp`,
                     changedBy: req.user.id
-                });
+                }, { transaction });
             }
 
             order.status = 'entered_erp';
-            await order.save();
+            await order.save({ transaction });
+
+            await transaction.commit();
+            transaction = null;
 
             const updatedOrder = await Order.findByPk(order.id, {
                 include: buildOrderIncludes(req.user.role, { includeEmails: true })
             });
+
+            await logActivity(req.user.id, 'order_status_changed', 'order', order.id, {
+                from: previousStatus,
+                to: 'entered_erp'
+            }, req.ip);
 
             return res.json(updatedOrder);
         }
@@ -343,6 +451,8 @@ router.put('/:id', authenticateToken, async (req, res) => {
             return res.status(403).json({ error: 'Not authorized to edit this order' });
         }
 
+        transaction = await sequelize.transaction();
+
         // Handle Details Update (Title, Description, Items, City)
         if (title !== undefined || description !== undefined || items !== undefined || assignedTakerIds !== undefined || req.body.city !== undefined) {
             // Log Title Change
@@ -352,8 +462,9 @@ router.put('/:id', authenticateToken, async (req, res) => {
                     previousDescription: order.title || 'None',
                     newDescription: `Title: ${order.title || 'None'} -> ${title}`,
                     changedBy: req.user.id
-                });
+                }, { transaction });
                 order.title = title;
+                changeSummary.push('title');
             }
 
             // Log City Change
@@ -363,13 +474,18 @@ router.put('/:id', authenticateToken, async (req, res) => {
                     previousDescription: order.city || 'None',
                     newDescription: `City: ${order.city || 'None'} -> ${req.body.city}`,
                     changedBy: req.user.id
-                });
+                }, { transaction });
                 order.city = req.body.city;
+                changeSummary.push('city');
             }
 
             // Handle Accounter assignment (Maker/Admin only)
             if (req.body.accounterId !== undefined) {
                 if (!isMaker && !isAdmin) {
+                    if (transaction) {
+                        await transaction.rollback();
+                        transaction = null;
+                    }
                     return res.status(403).json({ error: 'Only makers or admins can assign an accounter' });
                 }
 
@@ -378,10 +494,15 @@ router.put('/:id', authenticateToken, async (req, res) => {
                 } else {
                     const newAccounter = await User.findByPk(req.body.accounterId);
                     if (!newAccounter || newAccounter.role !== 'accounter') {
+                        if (transaction) {
+                            await transaction.rollback();
+                            transaction = null;
+                        }
                         return res.status(400).json({ error: 'Invalid accounter selected' });
                     }
                     order.accounterId = req.body.accounterId;
                 }
+                changeSummary.push('accounter');
             }
 
             // Log Description Change
@@ -391,14 +512,15 @@ router.put('/:id', authenticateToken, async (req, res) => {
                     previousDescription: order.description || 'None',
                     newDescription: `Desc: ${order.description || 'None'} -> ${description}`,
                     changedBy: req.user.id
-                });
+                }, { transaction });
                 order.description = description;
+                changeSummary.push('description');
             }
 
             // Handle Items Update
             if (Array.isArray(items)) {
                 const oldItems = order.Items || [];
-                const newItems = items;
+                const newItems = sanitizedItems || [];
 
                 const oldItemsMap = new Map(oldItems.map(i => [i.name, i.quantity]));
                 const newItemsMap = new Map(newItems.map(i => [i.name, i.quantity]));
@@ -417,7 +539,7 @@ router.put('/:id', authenticateToken, async (req, res) => {
                                 previousDescription: String(oldQty),
                                 newDescription: `Updated ${name}: Qty ${oldQty} -> ${newQty}`,
                                 changedBy: req.user.id
-                            });
+                            }, { transaction });
                         }
                         oldItemsMap.delete(name); // processed
                     } else {
@@ -427,7 +549,7 @@ router.put('/:id', authenticateToken, async (req, res) => {
                             previousDescription: 'None',
                             newDescription: `Added: ${name} (Qty: ${newQty})`,
                             changedBy: req.user.id
-                        });
+                        }, { transaction });
                     }
                 }
 
@@ -438,7 +560,7 @@ router.put('/:id', authenticateToken, async (req, res) => {
                         previousDescription: `${name} (${oldQty})`,
                         newDescription: `Removed: ${name}`,
                         changedBy: req.user.id
-                    });
+                    }, { transaction });
                 }
 
                 // Preserve status: Create a map of existing items with their status
@@ -447,15 +569,15 @@ router.put('/:id', authenticateToken, async (req, res) => {
                 );
 
                 // Remove old items and create new ones, preserving status only for existing items
-                await OrderItem.destroy({ where: { orderId: order.id } });
-                const orderItems = items.map(item => ({
+                await OrderItem.destroy({ where: { orderId: order.id }, transaction });
+                const orderItems = newItems.map(item => ({
                     ...item,
                     orderId: order.id,
-                    price: item.price === '' || item.price === undefined ? null : item.price,
                     // Only preserve status if this item existed before (not a new addition)
                     status: isUpdate.get(item.name) ? (existingItemsStatus.get(item.name) || null) : null
                 }));
-                await OrderItem.bulkCreate(orderItems);
+                await OrderItem.bulkCreate(orderItems, { transaction });
+                changeSummary.push('items');
             }
 
             // Handle Assigned Takers Update
@@ -468,7 +590,7 @@ router.put('/:id', authenticateToken, async (req, res) => {
                     !currentTakerIds.every(id => newTakerIds.includes(id));
 
                 if (isDifferent) {
-                    await order.setAssignedTakers(newTakerIds);
+                    await order.setAssignedTakers(newTakerIds, { transaction });
 
                     // Log the change
                     await OrderLog.create({
@@ -476,7 +598,7 @@ router.put('/:id', authenticateToken, async (req, res) => {
                         previousDescription: 'Takers Updated',
                         newDescription: 'Updated Assigned Takers',
                         changedBy: req.user.id
-                    });
+                    }, { transaction });
 
                     // Notify New Takers
                     const addedTakers = newTakerIds.filter(id => !currentTakerIds.includes(id));
@@ -487,9 +609,12 @@ router.put('/:id', authenticateToken, async (req, res) => {
                                 message: `You have been assigned to order #${order.id}: ${order.title || 'Untitled'}`,
                                 type: 'alert',
                                 orderId: order.id
-                            }))
+                            })),
+                            { transaction }
                         );
                     }
+
+                    changeSummary.push('assignedTakers');
                 }
             }
         }
@@ -498,18 +623,25 @@ router.put('/:id', authenticateToken, async (req, res) => {
         if (status) {
             // Validate entered_erp status can only be set by accounters, admins, or makers
             if (status === 'entered_erp' && !['accounter', 'admin', 'maker'].includes(req.user.role)) {
+                if (transaction) {
+                    await transaction.rollback();
+                    transaction = null;
+                }
                 return res.status(403).json({ error: 'Only accounters, makers, or admins can set status to "Entered into ERP"' });
             }
 
             const oldStatus = order.status;
             order.status = status;
+            if (oldStatus !== status) {
+                changeSummary.push('status');
+            }
 
             // If changing from 'archived' to 'pending' (Sending the order), notify takers
             if (oldStatus === 'archived' && status === 'pending') {
                 // Refresh the sent timestamp when an archived order is re-sent
                 order.createdAt = new Date();
 
-                const currentTakers = await order.getAssignedTakers();
+                const currentTakers = await order.getAssignedTakers({ transaction });
                 if (currentTakers.length > 0) {
                     await Notification.bulkCreate(
                         currentTakers.map(t => ({
@@ -517,17 +649,11 @@ router.put('/:id', authenticateToken, async (req, res) => {
                             message: `New Order Assigned: ${order.title || 'Untitled Order'}`,
                             type: 'alert',
                             orderId: order.id
-                        }))
+                        })),
+                        { transaction }
                     );
 
-                    // Send Push Notifications
-                    currentTakers.forEach(t => {
-                        sendPushNotification(t.id, {
-                            title: 'New Order Assigned',
-                            body: `You have been assigned to order #${order.id}: ${order.title || 'Untitled Order'}`,
-                            url: `/`
-                        });
-                    });
+                    takersToNotifyOnResend = currentTakers.map(t => t.id);
                 }
             }
 
@@ -538,7 +664,7 @@ router.put('/:id', authenticateToken, async (req, res) => {
                     message: `Order #${order.id} status updated to '${status}' by ${req.user.username}`,
                     type: 'info',
                     orderId: order.id
-                });
+                }, { transaction });
             }
 
             // If status changes to 'completed' and there's an assigned accounter, notify them
@@ -548,24 +674,13 @@ router.put('/:id', authenticateToken, async (req, res) => {
                     message: `New completed order ready for review: Order #${order.id} - ${order.title || 'Untitled Order'}`,
                     type: 'alert',
                     orderId: order.id
-                });
+                }, { transaction });
 
-                // Send push notification
-                sendPushNotification(order.accounterId, {
-                    title: 'New Completed Order',
-                    body: `Order #${order.id}: ${order.title || 'Untitled Order'} is ready for review`,
-                    url: `/`
-                });
-
-                // Send email notification to accounter
-                const accounter = await User.findByPk(order.accounterId);
-                if (accounter) {
-                    await sendCompletedOrderToAccounterEmail(order, accounter);
-                }
+                accounterToNotify = order.accounterId;
             }
         }
 
-        await order.save();
+        await order.save({ transaction });
 
         // General Notification for Edits (Title/Description/Items/Assigned Takers)
         // If Maker edits, notify ALL current takers
@@ -573,7 +688,7 @@ router.put('/:id', authenticateToken, async (req, res) => {
             req.user.role === 'maker' &&
             (req.body.title || req.body.description || req.body.items || req.body.assignedTakerIds || req.body.city)
         ) {
-            const currentTakers = await order.getAssignedTakers();
+            const currentTakers = await order.getAssignedTakers({ transaction });
             if (currentTakers.length > 0) {
                 await Notification.bulkCreate(
                     currentTakers.map(t => ({
@@ -581,7 +696,8 @@ router.put('/:id', authenticateToken, async (req, res) => {
                         message: `Order #${order.id} was updated by Maker`,
                         type: 'info',
                         orderId: order.id
-                    }))
+                    })),
+                    { transaction }
                 );
             }
         }
@@ -596,13 +712,51 @@ router.put('/:id', authenticateToken, async (req, res) => {
                 message: `Order #${order.id} details updated by ${req.user.username}`,
                 type: 'info',
                 orderId: order.id
-            });
+            }, { transaction });
         }
+
+        await transaction.commit();
+        transaction = null;
 
         // Reload to get full data including recent logs
         const updatedOrder = await Order.findByPk(order.id, {
             include: buildOrderIncludes(req.user.role, { includeHistory: true, includeEmails: true, historyLimit: 5 })
         });
+
+        await logActivity(req.user.id, 'order_updated', 'order', order.id, {
+            changes: changeSummary,
+            status: updatedOrder.status,
+            itemCount: updatedOrder.Items?.length || 0,
+            city: updatedOrder.city
+        }, req.ip);
+
+        // Send push notifications after successful commit
+        if (takersToNotifyOnResend.length > 0) {
+            takersToNotifyOnResend.forEach(id => {
+                sendPushNotification(id, {
+                    title: 'New Order Assigned',
+                    body: `You have been assigned to order #${order.id}: ${order.title || 'Untitled Order'}`,
+                    url: `/`
+                });
+            });
+        }
+
+        if (accounterToNotify) {
+            sendPushNotification(accounterToNotify, {
+                title: 'New Completed Order',
+                body: `Order #${order.id}: ${order.title || 'Untitled Order'} is ready for review`,
+                url: `/`
+            });
+
+            try {
+                const accounter = await User.findByPk(accounterToNotify);
+                if (accounter) {
+                    await sendCompletedOrderToAccounterEmail(updatedOrder, accounter);
+                }
+            } catch (err) {
+                console.error('Error sending accounter notification:', err);
+            }
+        }
 
         // Send email notifications (skip if this is part of bulk send)
         if (!skipEmail) {
@@ -628,8 +782,23 @@ router.put('/:id', authenticateToken, async (req, res) => {
 
         res.json(updatedOrder);
     } catch (error) {
+        if (transaction) {
+            try {
+                await transaction.rollback();
+            } catch (rollbackErr) {
+                console.error('Rollback failed after update error:', rollbackErr);
+            }
+        }
         console.error('Error updating order:', error);
-        res.status(500).json({ error: error.message });
+        await logActivity(req.user?.id, 'order_error', 'order', req.params.id, { message: error.message, phase: 'update' }, req.ip);
+        const isValidationError = [
+            'Order must have',
+            'Invalid quantity',
+            'Duplicate item',
+            'missing a name'
+        ].some(marker => (error.message || '').includes(marker));
+
+        res.status(isValidationError ? 400 : 500).json({ error: error.message });
     }
 });
 

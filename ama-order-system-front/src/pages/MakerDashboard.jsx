@@ -78,7 +78,11 @@ const MakerDashboard = () => {
             await updateOrderStatus(orderToErp.id, 'entered_erp');
             setShowErpModal(false);
             setOrderToErp(null);
-            fetchOrders({ limit: orderPagination.limit, offset: orderPagination.offset });
+            fetchOrders({
+                limit: orderPagination.limit,
+                offset: orderPagination.offset,
+                status: orderFilter === 'all' ? undefined : orderFilter
+            });
         }
     };
 
@@ -112,6 +116,12 @@ const MakerDashboard = () => {
 
     // Auto-refresh orders every 15 seconds
     React.useEffect(() => {
+        fetchOrders({
+            limit: orderPagination.limit,
+            offset: orderPagination.offset,
+            status: orderFilter === 'all' ? undefined : orderFilter
+        });
+
         const interval = setInterval(() => {
             fetchOrders({
                 limit: orderPagination.limit,
@@ -189,6 +199,26 @@ const MakerDashboard = () => {
         return null;
     };
 
+    const sanitizeItemList = (productList) => {
+        const cleaned = productList
+            .map(item => ({
+                name: (item.name || '').trim(),
+                quantity: Number(item.quantity),
+                price: item.price === '' || item.price === null || item.price === undefined ? '' : Number(item.price)
+            }))
+            // Drop rows that are completely empty
+            .filter(item => item.name !== '' || Number.isFinite(item.quantity));
+
+        for (const item of cleaned) {
+            if (!item.name || !Number.isFinite(item.quantity) || item.quantity <= 0) {
+                return { valid: false, items: cleaned };
+            }
+            item.quantity = Math.round(item.quantity);
+        }
+
+        return { valid: true, items: cleaned };
+    };
+
     const handleItemChange = (index, field, value) => {
         const newItems = [...items];
         if (field === 'price') {
@@ -202,7 +232,13 @@ const MakerDashboard = () => {
     const handleSubmit = async (e, isArchived = false) => {
         e.preventDefault();
 
-        const duplicateProduct = findDuplicateProductName(items);
+        const { valid: itemsValid, items: cleanedItems } = sanitizeItemList(items);
+        if (!itemsValid || cleanedItems.length === 0) {
+            alert('Please enter at least one item with a valid quantity.');
+            return;
+        }
+
+        const duplicateProduct = findDuplicateProductName(cleanedItems);
         if (duplicateProduct) {
             alert(`Duplicate product name found: ${duplicateProduct}\nاسم المنتج مكرر: ${duplicateProduct}`);
             return;
@@ -218,7 +254,7 @@ const MakerDashboard = () => {
         const payload = {
             description: note,
             title,
-            items,
+            items: cleanedItems,
             city,
             status: isArchived ? 'archived' : 'pending',
             accounterId: selectedAccounter || null
@@ -238,7 +274,13 @@ const MakerDashboard = () => {
     };
 
     const handleUpdate = async (orderId) => {
-        const duplicateProduct = findDuplicateProductName(editItems);
+        const { valid: itemsValid, items: cleanedItems } = sanitizeItemList(editItems);
+        if (!itemsValid || cleanedItems.length === 0) {
+            alert('Please enter at least one item with a valid quantity.');
+            return;
+        }
+
+        const duplicateProduct = findDuplicateProductName(cleanedItems);
         if (duplicateProduct) {
             alert(`Duplicate product name found: ${duplicateProduct}\nاسم المنتج مكرر: ${duplicateProduct}`);
             return;
@@ -247,7 +289,7 @@ const MakerDashboard = () => {
         const success = await updateOrderDetails(orderId, {
             title: editTitle,
             city: editCity,
-            items: editItems,
+            items: cleanedItems,
             assignedTakerIds: editSelectedTakers,
             accounterId: editAccounter || null,
             status: editStatus
@@ -1183,9 +1225,12 @@ const MakerDashboard = () => {
                                                                     <td className="item-qty" style={{
                                                                         padding: '0.5rem',
                                                                         textAlign: 'right',
-                                                                        opacity: item.status === 'unavailable' ? 0.6 : 1
+                                                                        opacity: item.status === 'unavailable' ? 0.6 : 1,
+                                                                        fontSize: '1.1rem',
+                                                                        color: '#fff',
+                                                                        fontWeight: 700
                                                                     }}>{item.quantity}</td>
-                                                                    <td style={{ padding: '0.5rem', textAlign: 'right', opacity: item.status === 'unavailable' ? 0.6 : 1 }}>
+                                                                    <td style={{ padding: '0.5rem', textAlign: 'right', opacity: item.status === 'unavailable' ? 0.6 : 1, fontSize: '1.1rem', color: '#fff', fontWeight: 700 }}>
                                                                         {item.price !== null && item.price !== undefined && item.price !== '' ? `${item.price} ₪` : '-'}
                                                                     </td>
                                                                     <td style={{ padding: '0.5rem', textAlign: 'center' }}>
