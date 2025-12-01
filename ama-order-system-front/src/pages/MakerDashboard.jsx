@@ -45,12 +45,7 @@ const MakerDashboard = () => {
     const [showSuccess, setShowSuccess] = useState(false);
 
     // Auto-refresh orders every 15 seconds
-    React.useEffect(() => {
-        const interval = setInterval(() => {
-            fetchOrders({ limit: orderPagination.limit, offset: orderPagination.offset });
-        }, 15000);
-        return () => clearInterval(interval);
-    }, [fetchOrders, orderPagination.limit, orderPagination.offset]);
+
 
     // Delete Modal State
     const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -114,6 +109,18 @@ const MakerDashboard = () => {
     // Product & Title Suggestions
     const [productSuggestions, setProductSuggestions] = useState([]);
     const [titleSuggestions, setTitleSuggestions] = useState([]);
+
+    // Auto-refresh orders every 15 seconds
+    React.useEffect(() => {
+        const interval = setInterval(() => {
+            fetchOrders({
+                limit: orderPagination.limit,
+                offset: orderPagination.offset,
+                status: orderFilter === 'all' ? undefined : orderFilter
+            });
+        }, 15000);
+        return () => clearInterval(interval);
+    }, [fetchOrders, orderPagination.limit, orderPagination.offset, orderFilter]);
 
     const filterButtonStyle = {
         padding: '0.35rem 0.75rem',
@@ -402,23 +409,10 @@ const MakerDashboard = () => {
         alert(`Sent ${ordersToSend.length} orders to takers!`);
     };
 
-    // Filter Orders
+    // Filter Orders - Now mostly server-side, but we keep search/date filtering here for now
+    // Note: Search should ideally be server-side too for correct pagination with search, 
+    // but for now we focus on status pagination fix.
     const filteredOrders = orders.filter(order => {
-        if (orderFilter === 'all') {
-            return true;
-        }
-        if (orderFilter === 'archived') {
-            return order.status === 'archived';
-        }
-        if (orderFilter === 'completed') {
-            return order.status === 'completed';
-        }
-        if (orderFilter === 'entered_erp') {
-            return order.status === 'entered_erp';
-        }
-        // Active orders exclude archived, completed, and ERP-entered entries
-        return order.status !== 'archived' && order.status !== 'completed' && order.status !== 'entered_erp';
-    }).filter(order => {
         const searchLower = searchTerm.toLowerCase();
         const matchesTitle = (order.title || '').toLowerCase().includes(searchLower);
         const matchesDesc = (order.description || '').toLowerCase().includes(searchLower);
@@ -450,7 +444,22 @@ const MakerDashboard = () => {
 
     const handlePageChange = (page) => {
         const newPage = Math.min(Math.max(page, 1), totalPages);
-        fetchOrders({ limit, offset: (newPage - 1) * limit });
+        fetchOrders({
+            limit,
+            offset: (newPage - 1) * limit,
+            status: orderFilter === 'all' ? undefined : orderFilter
+        });
+    };
+
+    // Handle Filter Change
+    const handleFilterChange = (newFilter) => {
+        setOrderFilter(newFilter);
+        // Reset to page 1 when filter changes
+        fetchOrders({
+            limit,
+            offset: 0,
+            status: newFilter === 'all' ? undefined : newFilter
+        });
     };
 
     // Print Handlers
@@ -672,39 +681,39 @@ const MakerDashboard = () => {
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
                     <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                         <button
-                            className={`btn-secondary ${orderFilter === 'all' ? 'active' : ''}`}
-                            onClick={() => setOrderFilter('all')}
-                            style={{ ...filterButtonStyle, borderColor: orderFilter === 'all' ? 'var(--primary)' : undefined }}
+                            onClick={() => handleFilterChange('active')}
+                            style={filterButtonStyle}
+                            className={orderFilter === 'active' ? 'btn-primary' : 'btn-secondary'}
+                        >
+                            Active
+                        </button>
+                        <button
+                            onClick={() => handleFilterChange('completed')}
+                            style={filterButtonStyle}
+                            className={orderFilter === 'completed' ? 'btn-primary' : 'btn-secondary'}
+                        >
+                            Completed
+                        </button>
+                        <button
+                            onClick={() => handleFilterChange('entered_erp')}
+                            style={filterButtonStyle}
+                            className={orderFilter === 'entered_erp' ? 'btn-primary' : 'btn-secondary'}
+                        >
+                            Entered ERP
+                        </button>
+                        <button
+                            onClick={() => handleFilterChange('archived')}
+                            style={filterButtonStyle}
+                            className={orderFilter === 'archived' ? 'btn-primary' : 'btn-secondary'}
+                        >
+                            Archived
+                        </button>
+                        <button
+                            onClick={() => handleFilterChange('all')}
+                            style={filterButtonStyle}
+                            className={orderFilter === 'all' ? 'btn-primary' : 'btn-secondary'}
                         >
                             All Orders
-                        </button>
-                        <button
-                            className={`btn-secondary ${orderFilter === 'active' ? 'active' : ''}`}
-                            onClick={() => setOrderFilter('active')}
-                            style={{ ...filterButtonStyle, borderColor: orderFilter === 'active' ? 'var(--primary)' : undefined }}
-                        >
-                            Active Orders
-                        </button>
-                        <button
-                            className={`btn-secondary ${orderFilter === 'completed' ? 'active' : ''}`}
-                            onClick={() => setOrderFilter('completed')}
-                            style={{ ...filterButtonStyle, borderColor: orderFilter === 'completed' ? 'var(--primary)' : undefined }}
-                        >
-                            ✅ Completed Orders
-                        </button>
-                        <button
-                            className={`btn-secondary ${orderFilter === 'entered_erp' ? 'active' : ''}`}
-                            onClick={() => setOrderFilter('entered_erp')}
-                            style={{ ...filterButtonStyle, borderColor: orderFilter === 'entered_erp' ? 'var(--primary)' : undefined }}
-                        >
-                            🧾 Entered to ERP Orders
-                        </button>
-                        <button
-                            className={`btn-secondary ${orderFilter === 'archived' ? 'active' : ''}`}
-                            onClick={() => setOrderFilter('archived')}
-                            style={{ ...filterButtonStyle, borderColor: orderFilter === 'archived' ? 'var(--primary)' : undefined }}
-                        >
-                            📂 Archived Orders
                         </button>
                     </div>
                     <div style={{ display: 'flex', gap: '1rem' }}>

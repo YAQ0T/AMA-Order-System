@@ -142,7 +142,13 @@ router.get('/', authenticateToken, async (req, res) => {
         const where = {};
 
         if (req.query.status) {
-            where.status = req.query.status;
+            if (req.query.status === 'active') {
+                where.status = {
+                    [Op.notIn]: ['archived', 'completed', 'entered_erp']
+                };
+            } else {
+                where.status = req.query.status;
+            }
         }
 
         if (req.query.city) {
@@ -605,8 +611,8 @@ router.put('/:id', authenticateToken, async (req, res) => {
             // Get recent changes for email
             const recentChanges = updatedOrder.History?.slice(0, 5) || [];
 
-            // If Maker updated, notify Takers
-            if (req.user.role === 'maker' && updatedOrder.AssignedTakers && updatedOrder.AssignedTakers.length > 0) {
+            // If Maker updated, notify Takers (unless status is entered_erp)
+            if (req.user.role === 'maker' && updatedOrder.AssignedTakers && updatedOrder.AssignedTakers.length > 0 && updatedOrder.status !== 'entered_erp') {
                 sendOrderUpdatedEmail(updatedOrder, updatedOrder.AssignedTakers, editor, recentChanges).catch(err => {
                     console.error('Error sending order updated emails to takers:', err);
                 });

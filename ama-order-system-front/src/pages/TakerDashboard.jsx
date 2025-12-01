@@ -113,7 +113,16 @@ const TakerDashboard = () => {
 
         const updatedItems = order.Items.map(item => {
             if (item.id === itemId) {
-                return { ...item, [field]: field === 'quantity' ? parseInt(value) : value };
+                let newValue = value;
+                if (field === 'quantity') {
+                    const parsed = parseInt(value);
+                    // If invalid number or <= 0, keep original quantity
+                    if (isNaN(parsed) || parsed <= 0) {
+                        return item;
+                    }
+                    newValue = parsed;
+                }
+                return { ...item, [field]: newValue };
             }
             return item;
         });
